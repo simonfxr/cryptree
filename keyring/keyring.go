@@ -15,17 +15,16 @@ func KeysDir() (string, error) {
 	return dir, os.MkdirAll(dir, 0700)
 }
 
-func Generate(name string) (*age.X25519Identity, error) {
+func Generate(name string) (*age.HybridIdentity, error) {
 	if name != "" && (!filepath.IsLocal(name) || name == "." || strings.ContainsAny(name, `/\`)) {
 		return nil, fmt.Errorf("invalid key name %q: must be a filename, not a path", name)
 	}
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		return nil, err
 	}
 	if name == "" {
-		pub := id.Recipient().String()
-		name = pub[4:20]
+		name = strings.TrimPrefix(id.Recipient().String(), "age1pq1")[:16]
 	}
 	dir, err := KeysDir()
 	if err != nil {
@@ -84,8 +83,11 @@ func PublicKeys() ([]string, error) {
 	}
 	keys := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if x, ok := id.(*age.X25519Identity); ok {
-			keys = append(keys, x.Recipient().String())
+		switch id := id.(type) {
+		case *age.HybridIdentity:
+			keys = append(keys, id.Recipient().String())
+		case *age.X25519Identity:
+			keys = append(keys, id.Recipient().String())
 		}
 	}
 	return keys, nil

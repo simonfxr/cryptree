@@ -3,6 +3,8 @@ package keyring
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -52,7 +54,7 @@ func TestGenerate_DanglingSymlink(t *testing.T) {
 func TestGenerate_ConcurrentSameName(t *testing.T) {
 	setup(t)
 	const count = 16
-	results := make(chan *age.X25519Identity, count)
+	results := make(chan *age.HybridIdentity, count)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for range count {
@@ -95,8 +97,8 @@ func TestGenerate_CustomName(t *testing.T) {
 	if perm := info.Mode().Perm(); perm != 0600 {
 		t.Fatalf("want 0600, got %o", perm)
 	}
-	if id.Recipient().String() == "" {
-		t.Fatal("expected non-empty public key")
+	if _, err := age.ParseHybridRecipient(id.Recipient().String()); err != nil {
+		t.Fatalf("expected a hybrid public key: %v", err)
 	}
 }
 
@@ -107,7 +109,7 @@ func TestGenerate_EmptyName(t *testing.T) {
 		t.Fatal(err)
 	}
 	pub := id.Recipient().String()
-	expectedName := pub[4:20]
+	expectedName := strings.TrimPrefix(pub, "age1pq1")[:16]
 	dir, _ := KeysDir()
 	path := filepath.Join(dir, expectedName+".key")
 	if _, err := os.Stat(path); err != nil {
@@ -128,8 +130,14 @@ func TestGenerate_DuplicateName(t *testing.T) {
 
 func TestLoadAll(t *testing.T) {
 	setup(t)
-	id1, _ := Generate("k1")
-	id2, _ := Generate("k2")
+	id1, err := Generate("k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, err := Generate("k2")
+	if err != nil {
+		t.Fatal(err)
+	}
 	ids, err := LoadAll()
 	if err != nil {
 		t.Fatal(err)
@@ -142,22 +150,42 @@ func TestLoadAll(t *testing.T) {
 		id2.Recipient().String(): true,
 	}
 	for _, id := range ids {
-		x := id.(*age.X25519Identity)
-		if !pubs[x.Recipient().String()] {
-			t.Fatalf("unexpected key %s", x.Recipient())
+		hybrid, ok := id.(*age.HybridIdentity)
+		if !ok {
+			t.Fatalf("want hybrid identity, got %T", id)
 		}
+		pub := hybrid.Recipient().String()
+		if !pubs[pub] {
+			t.Fatalf("unexpected key %s", pub)
+		}
+		delete(pubs, pub)
 	}
 }
 
 func TestPublicKeys(t *testing.T) {
 	setup(t)
-	id, _ := Generate("pk")
+	hybrid, err := Generate("hybrid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	classical, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := KeysDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "classical.key"), []byte(classical.String()+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	keys, err := PublicKeys()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(keys) != 1 || keys[0] != id.Recipient().String() {
-		t.Fatalf("want [%s], got %v", id.Recipient(), keys)
+	hybridKey, classicalKey := hybrid.Recipient().String(), classical.Recipient().String()
+	if len(keys) != 2 || !slices.Contains(keys, hybridKey) || !slices.Contains(keys, classicalKey) {
+		t.Fatalf("want both hybrid and classical keys, got %v", keys)
 	}
 }
 

@@ -7,13 +7,9 @@ Each machine holds its own private key. Secrets are encrypted with [age](https:/
 ## Quick start
 
 ```bash
-# Generate a keypair for this machine
-cryptree keygen --name laptop
-# prints: age1abc...
-
-# Set up a secret tree
+# Set up a secret tree and generate a keypair for this machine
 mkdir -p ~/secrets
-echo "age1abc..." > ~/secrets/.cryptree_recipients
+cryptree keygen --name laptop >> ~/secrets/.cryptree_recipients
 
 # Encrypt a secret
 echo -n "hunter2" | cryptree encrypt ~/secrets/db-password.yaml
@@ -22,17 +18,17 @@ echo -n "hunter2" | cryptree encrypt ~/secrets/db-password.yaml
 cryptree decrypt ~/secrets/db-password.yaml
 
 # Add a second machine's key and re-encrypt
-echo "age1def..." >> ~/secrets/.cryptree_recipients
+echo "<second machine's public key>" >> ~/secrets/.cryptree_recipients
 cryptree re-encrypt ~/secrets
 ```
 
 ## CLI
 
 ```
-cryptree keygen [--name <label>] [--add-recipient] [--re-encrypt]
-cryptree encrypt <path> [--attr key=value ...] [--replace | --update]
+cryptree keygen [--name <label>] [--add-recipient] [--re-encrypt] [--allow-mixed]
+cryptree encrypt <path> [--attr key=value ...] [--replace | --update] [--allow-mixed]
 cryptree decrypt <path>
-cryptree re-encrypt [--dry-run] [--force] <path>...
+cryptree re-encrypt [--dry-run] [--force] [--allow-mixed] <path>...
 ```
 
 ## Tree structure
@@ -83,7 +79,7 @@ Key files use `0600` permissions, the directory uses `0700`.
 
 ### keygen
 
-Generates an age X25519 keypair and stores it in the keyring. Prints the public key to stdout.
+Generates an age hybrid ML-KEM-768 + X25519 keypair and stores it in the keyring. Prints the `age1pq1…` public key to stdout. Existing classical X25519 keys still work.
 
 - `--name <label>` — custom filename for the key, without directory separators (default: derived from public key)
 - `--add-recipient` — append the public key to the nearest `.cryptree_recipients`
@@ -108,6 +104,15 @@ Re-encrypts secrets whose stored recipients differ from the current `.cryptree_r
 
 - `--dry-run` — list files that would change without modifying anything
 - `--force` — re-encrypt unconditionally (useful for symmetric key rotation)
+
+## Migrating classical keys to PQ
+
+1. Upgrade cryptree on machines that write secrets. In the directory containing the relevant `.cryptree_recipients`, run `cryptree keygen --name laptop-pq --add-recipient`. Back up the new identity securely and **keep the old private key**: re-encryption needs an identity that can decrypt the existing files.
+2. Remove your old **public** key from that list. Replace it in any other applicable `.cryptree_recipients` too; subdirectory lists override their parents. Leave other machines' recipients in place.
+3. From the tree root, run `cryptree re-encrypt --dry-run .` to review the paths, then `cryptree re-encrypt .`. If any changed files still need both classical and hybrid recipients, use `cryptree re-encrypt --allow-mixed .` instead. For a staged rollout you can also keep both of your own keys during this step.
+4. Verify decryption with the new identity alone before retiring the old one. After the last classical public key is removed, run `cryptree re-encrypt .` again; no `--force` is needed.
+
+**A mixed file is not PQ-protected:** either identity can decrypt it independently. While a list is mixed, writing to it also requires `cryptree encrypt --allow-mixed` (or `--allow-mixed` with `keygen --re-encrypt`). Re-encryption only changes current files, not copies in backups or sync history. If an old copy might expose a still-valid password or token, rotate that secret as well.
 
 ## Exit codes
 

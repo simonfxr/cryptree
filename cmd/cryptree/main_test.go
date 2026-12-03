@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"filippo.io/age"
 )
 
 var binary string
@@ -317,6 +319,65 @@ func TestReEncrypt(t *testing.T) {
 	}
 	if out != "hello" {
 		t.Fatalf("got %q, want %q", out, "hello")
+	}
+}
+
+func TestReEncrypt_ClassicalToPQMigration(t *testing.T) {
+	oldDataHome, treeDir, oldEnv := setup(t)
+	newEnv := []string{"XDG_DATA_HOME=" + t.TempDir()}
+	oldID, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldKeysDir := filepath.Join(oldDataHome, "cryptree", "keys")
+	if err := os.MkdirAll(oldKeysDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldKeysDir, "old.key"), []byte(oldID.String()+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldPub := oldID.Recipient().String()
+	writeRecipients(t, treeDir, oldPub)
+
+	const plaintext = "migration payload"
+	secretPath := filepath.Join(treeDir, "secret.yaml")
+	if _, stderr, code := run(t, plaintext, oldEnv, "encrypt", secretPath); code != 0 {
+		t.Fatalf("encrypt for classical recipient: exit %d: %s", code, stderr)
+	}
+
+	stdout, stderr, code := run(t, "", newEnv, "keygen")
+	if code != 0 {
+		t.Fatalf("keygen: exit %d: %s", code, stderr)
+	}
+	newPub := strings.TrimSpace(stdout)
+	if _, err := age.ParseHybridRecipient(newPub); err != nil {
+		t.Fatalf("keygen did not generate a PQ recipient: %v", err)
+	}
+	writeRecipients(t, treeDir, oldPub, newPub)
+
+	if _, stderr, code := run(t, "", oldEnv, "re-encrypt", secretPath); code != 1 || !strings.Contains(stderr, "--allow-mixed") {
+		t.Fatalf("re-encrypt without --allow-mixed: exit %d, stderr %q; want exit 1 and --allow-mixed guidance", code, stderr)
+	}
+	if _, stderr, code := run(t, "", oldEnv, "re-encrypt", "--allow-mixed", secretPath); code != 0 {
+		t.Fatalf("re-encrypt for mixed recipients: exit %d: %s", code, stderr)
+	}
+
+	assertDecrypt := func(stage, identity string, env []string) {
+		t.Helper()
+		if out, stderr, code := run(t, "", env, "decrypt", secretPath); code != 0 || out != plaintext {
+			t.Fatalf("%s: decrypt with %s identity: exit %d, stdout %q, stderr %q; want %q", stage, identity, code, out, stderr, plaintext)
+		}
+	}
+	assertDecrypt("overlap", "classical", oldEnv)
+	assertDecrypt("overlap", "PQ", newEnv)
+
+	writeRecipients(t, treeDir, newPub)
+	if _, stderr, code := run(t, "", newEnv, "re-encrypt", secretPath); code != 0 {
+		t.Fatalf("re-encrypt for PQ recipient only: exit %d: %s", code, stderr)
+	}
+	assertDecrypt("after removal", "PQ", newEnv)
+	if out, stderr, code := run(t, "", oldEnv, "decrypt", secretPath); code != 2 || out != "" {
+		t.Fatalf("after removal: decrypt with classical identity: exit %d, stdout %q, stderr %q; want exit 2 and no plaintext", code, out, stderr)
 	}
 }
 

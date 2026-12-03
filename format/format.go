@@ -3,6 +3,7 @@ package format
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"io"
 	"strings"
 	"time"
@@ -35,13 +36,41 @@ func Decode(r io.Reader) (*SecretFile, error) {
 }
 
 func Encrypt(plaintext []byte, recipients []string) (string, error) {
+	return EncryptOptions{}.Encrypt(plaintext, recipients)
+}
+
+type EncryptOptions struct {
+	AllowMixed bool
+}
+
+func (opts EncryptOptions) Encrypt(plaintext []byte, recipients []string) (string, error) {
 	rcpts := make([]age.Recipient, len(recipients))
+	var hybrids int
 	for i, s := range recipients {
-		r, err := age.ParseX25519Recipient(s)
+		var err error
+		switch {
+		case strings.HasPrefix(s, "age1pq1"):
+			rcpts[i], err = age.ParseHybridRecipient(s)
+			hybrids++
+		case strings.HasPrefix(s, "age1"):
+			rcpts[i], err = age.ParseX25519Recipient(s)
+		default:
+			return "", errors.New("expected an age public recipient key")
+		}
 		if err != nil {
 			return "", err
 		}
-		rcpts[i] = r
+	}
+	if hybrids > 0 && hybrids < len(rcpts) {
+		if !opts.AllowMixed {
+			return "", errors.New("classical and PQ recipients together are not PQ-secure; use --allow-mixed during migration")
+		}
+		for i, r := range rcpts {
+			if _, ok := r.(*age.HybridRecipient); ok {
+				// Hide age's postquantum label only for an explicitly mixed file
+				rcpts[i] = struct{ age.Recipient }{r}
+			}
+		}
 	}
 	var buf bytes.Buffer
 	w, err := age.Encrypt(&buf, rcpts...)

@@ -21,13 +21,15 @@ type KeygenCmd struct {
 	Name         string `arg:"--name" help:"label for the key"`
 	AddRecipient bool   `arg:"--add-recipient" help:"append public key to nearest .cryptree_recipients"`
 	ReEncrypt    bool   `arg:"--re-encrypt" help:"re-encrypt tree after keygen"`
+	AllowMixed   bool   `arg:"--allow-mixed" help:"allow non-PQ-secure mixed recipients during re-encryption"`
 }
 
 type EncryptCmd struct {
-	Path    string   `arg:"positional,required" help:"output .yaml file path"`
-	Attr    []string `arg:"--attr,separate" help:"key=value attribute (empty value removes key)"`
-	Replace bool     `arg:"--replace" help:"replace existing file completely"`
-	Update  bool     `arg:"--update" help:"update payload, preserve created timestamp and merge attributes"`
+	Path       string   `arg:"positional,required" help:"output .yaml file path"`
+	Attr       []string `arg:"--attr,separate" help:"key=value attribute (empty value removes key)"`
+	Replace    bool     `arg:"--replace" help:"replace existing file completely"`
+	Update     bool     `arg:"--update" help:"update payload, preserve created timestamp and merge attributes"`
+	AllowMixed bool     `arg:"--allow-mixed" help:"allow non-PQ-secure mixed recipients during migration"`
 }
 
 type DecryptCmd struct {
@@ -35,9 +37,10 @@ type DecryptCmd struct {
 }
 
 type ReEncryptCmd struct {
-	DryRun bool     `arg:"--dry-run" help:"print files that would change"`
-	Force  bool     `arg:"--force" help:"re-encrypt even if recipients match"`
-	Paths  []string `arg:"positional,required"`
+	DryRun     bool     `arg:"--dry-run" help:"print files that would change"`
+	Force      bool     `arg:"--force" help:"re-encrypt even if recipients match"`
+	AllowMixed bool     `arg:"--allow-mixed" help:"allow non-PQ-secure mixed recipients during migration"`
+	Paths      []string `arg:"positional,required"`
 }
 
 type args struct {
@@ -106,7 +109,7 @@ func runKeygen(cmd *KeygenCmd) {
 		if err != nil {
 			fatal("keygen: %v", err)
 		}
-		reEncryptDir(root, false, true)
+		reEncryptDir(root, &ReEncryptCmd{Force: true, AllowMixed: cmd.AllowMixed})
 	}
 }
 
@@ -163,7 +166,7 @@ func runEncrypt(cmd *EncryptCmd) {
 		sf.Attributes = nil
 	}
 
-	payload, err := format.Encrypt(plaintext, rcpts)
+	payload, err := (format.EncryptOptions{AllowMixed: cmd.AllowMixed}).Encrypt(plaintext, rcpts)
 	if err != nil {
 		fatal("encrypt: %v", err)
 	}
@@ -203,27 +206,27 @@ func runReEncrypt(cmd *ReEncryptCmd) {
 			fatal("re-encrypt: %v", err)
 		}
 		if info.IsDir() {
-			reEncryptDir(p, cmd.DryRun, cmd.Force)
+			reEncryptDir(p, cmd)
 		} else {
-			reEncryptFile(p, cmd.DryRun, cmd.Force)
+			reEncryptFile(p, cmd)
 		}
 	}
 }
 
-func reEncryptDir(dir string, dryRun, force bool) {
+func reEncryptDir(dir string, cmd *ReEncryptCmd) {
 	filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "re-encrypt: %s: %v\n", path, err)
 			return nil
 		}
 		if !info.IsDir() && strings.HasSuffix(path, ".yaml") {
-			reEncryptFile(path, dryRun, force)
+			reEncryptFile(path, cmd)
 		}
 		return nil
 	})
 }
 
-func reEncryptFile(path string, dryRun, force bool) {
+func reEncryptFile(path string, cmd *ReEncryptCmd) {
 	sf, err := readSecretFile(path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "re-encrypt: skipping %s: %v\n", path, err)
@@ -237,11 +240,11 @@ func reEncryptFile(path string, dryRun, force bool) {
 		fatal("re-encrypt: %v", err)
 	}
 
-	if !force && recipientsEqual(sf.Recipients, rcpts) {
+	if !cmd.Force && recipientsEqual(sf.Recipients, rcpts) {
 		return
 	}
 
-	if dryRun {
+	if cmd.DryRun {
 		fmt.Println(path)
 		return
 	}
@@ -256,7 +259,7 @@ func reEncryptFile(path string, dryRun, force bool) {
 		os.Exit(2)
 	}
 
-	payload, err := format.Encrypt(plaintext, rcpts)
+	payload, err := (format.EncryptOptions{AllowMixed: cmd.AllowMixed}).Encrypt(plaintext, rcpts)
 	if err != nil {
 		fatal("re-encrypt: %v", err)
 	}
